@@ -487,7 +487,7 @@ function viewSum(){$('#ttl').textContent='สรุปการตรวจ';$('
 
 /* ---------- share / export (NIMEX skill): tick topics → Excel / PowerPoint / long PNG / text, plus a 16:9 infographic.
    Everything follows the month and region chosen on the summary page. No grades and no previous-month comparison (per owner). ---------- */
-const SH={kpi:1,zone:1,dc10:1,grp:1,cars:1,bw_done:0,bw_bad:0};
+const SH={kpi:1,zone:1,dc10:1,grp:1,nd:1,cars:1,bw_done:0,bw_bad:0};
 /* indicators for best / worst: [label, value of an aggSum, higher is better] */
 const IND={done:['% ตรวจครบ',a=>a.all.T?a.done.T/a.all.T:null,true],bad:['% ไม่ปกติ',a=>a.done.T?a.bad.T/a.done.T:null,false]};
 const p1=v=>(Math.round(v*1000)/10)+'%',pctS=(a,b)=>b?p1(a/b):'-';
@@ -497,7 +497,10 @@ function shModel(){const z=S.sumZone||'all',cars=zCars(z),A=aggSum(cars);
  const rate=a=>a.done.T?a.bad.T/a.done.T:0;
  const dc10=dcs.filter(x=>x[2].bad.T).sort((a,b)=>rate(b[2])-rate(a[2])||b[2].bad.T-a[2].bad.T).slice(0,10);
  const badCars=cars.map(c=>[c,stateOf(c.pl)]).filter(([,s])=>s.k==='done'&&s.c.any);
- return{z,zl:z==='all'?'ทุกภาค':z,cars,A,zones,dcs,dc10,badCars,ml:mLabel(S.month)}}
+ /* DCs that still have cars not surveyed this month (no record, or saved but incomplete) with their plates */
+ const nd=[];S.zones.forEach(zn=>Object.values(S.dcs).filter(d=>d.zone===zn).forEach(d=>{const cs=cars.filter(c=>c.dc===d.dc);if(!cs.length)return;const none=[],part=[];
+  cs.forEach(c=>{const k=stateOf(c.pl).k;if(k==='done')return;(k==='draft'?part:none).push(c)});if(none.length||part.length)nd.push({d,cs,none,part,done:cs.length-none.length-part.length})}));
+ return{z,zl:z==='all'?'ทุกภาค':z,cars,A,zones,dcs,dc10,badCars,nd,ndCars:nd.reduce((a,x)=>a+x.none.length+x.part.length,0),ml:mLabel(S.month)}}
 /* best n + worst n, never overlapping; with too few entries each side gets half of them */
 function bestWorst(list,key,n){const[,f,hi]=IND[key],v=list.map(x=>[x,f(x[x.length-1])]).filter(x=>x[1]!=null).sort((a,b)=>(hi?b[1]-a[1]:a[1]-b[1])||String(a[0][0]).localeCompare(String(b[0][0]),'th'));
  const k=v.length>=2*n?n:Math.floor(v.length/2);return{best:v.slice(0,k),worst:v.slice(v.length-k).reverse(),all:v,k}}
@@ -517,6 +520,9 @@ function shTables(M){const A=M.A,T=[];
    b.best.forEach(([x,v],i)=>rows.push([nm,'ดีสุด',i+1,x[0],p1(v)]));b.worst.forEach(([x,v],i)=>rows.push([nm,'แย่สุด',i+1,x[0],p1(v)]));
    b.all.forEach(([x,v],i)=>full.push([nm,bs.has(x)?'ดีสุด':ws.has(x)?'แย่สุด':'',i+1,x[0],p1(v)]))});
   T.push({k:'bw_'+key,t:'ดีสุด / แย่สุด · '+lbl,note:(IND[key][2]?'สูง = ดี':'ต่ำ = ดี')+' · DC ดีสุด/แย่สุด 5 · ภาค 3 (ถ้ามีน้อยกว่าใช้ครึ่งหนึ่ง)',head:['ระดับ','ป้าย','อันดับ','ชื่อ',lbl],rows,full,empty:'ข้อมูลไม่พอจัดอันดับ'})});
+ if(SH.nd){const rows=[];M.nd.forEach(x=>{const pl=[...x.none.map(c=>c.pl),...x.part.map(c=>c.pl+' (ไม่ครบ)')];
+   for(let i=0;i<pl.length;i+=5)rows.push(i?['','','','',pl.slice(i,i+5).join(', ')]:[x.d.zone,x.d.name+(x.done?'':' · ยังไม่เริ่ม'),`${x.done}/${x.cs.length}`,x.none.length+x.part.length,pl.slice(0,5).join(', ')])});
+  T.push({k:'nd',t:`DC ที่ยังสำรวจไม่ครบ ${M.nd.length} DC · ค้าง ${M.ndCars} คัน`,note:'ค้าง = ยังไม่ตรวจ + บันทึกแล้วแต่ยังไม่ครบ (ไม่ครบ) · "ยังไม่เริ่ม" = DC ที่ยังไม่มีรถตรวจครบเลย',head:['ภาค','DC','ตรวจครบ','ค้าง','ทะเบียนที่ยังไม่สำรวจ'],rows,empty:'ทุก DC สำรวจครบแล้ว'})}
  if(SH.cars)T.push({k:'cars',t:`รถที่ไม่ปกติ ${M.badCars.length} คัน`,note:'Excel มีผลตรวจทุกคันครบทุกหัวข้อ',head:['ทะเบียน','DC','ชนิด','ผู้ตรวจ','สิ่งที่ผิดปกติ'],
   rows:M.badCars.map(([c,s])=>[c.pl,dcName(c.dc),ABCC(c.ty),s.r.inspector||'',badWhat(s)]),empty:'ไม่มีรถที่ไม่ปกติ'});
  return T}
@@ -528,6 +534,8 @@ function shText(M){const A=M.A,L=k=>`${fmt(A[k].T)} คัน (AB ${A[k].AB} · 
  ['done','bad'].forEach(key=>{if(!SH['bw_'+key])return;o.push('',`🏆 ดีสุด / แย่สุด · ${IND[key][0]}`);
   [['DC',M.dcs,5],['ภาค',M.zones,3]].forEach(([nm,list,n])=>{const b=bestWorst(list,key,n);if(!b.k){o.push(`• ${nm}: ข้อมูลไม่พอจัดอันดับ`);return}
    o.push(`✅ ${nm} ดีสุด: `+b.best.map(([x,v])=>`${x[0]} ${p1(v)}`).join(' · '),`❌ ${nm} แย่สุด: `+b.worst.map(([x,v])=>`${x[0]} ${p1(v)}`).join(' · '))})});
+ if(SH.nd){o.push('',`🚫 DC ที่ยังสำรวจไม่ครบ ${M.nd.length} DC · ค้าง ${M.ndCars} คัน`);if(!M.nd.length)o.push('• ทุก DC สำรวจครบแล้ว ✅');let zl='';
+  M.nd.forEach(x=>{if(x.d.zone!==zl){zl=x.d.zone;o.push(`📍 ${zl}`)}o.push(`• ${x.d.name} ค้าง ${x.none.length+x.part.length}/${x.cs.length}${x.done?'':' (ยังไม่เริ่ม)'}: ${[...x.none.map(c=>c.pl),...x.part.map(c=>c.pl+' (ไม่ครบ)')].join(', ')}`)})}
  if(SH.cars){o.push('',`🚨 รถไม่ปกติ ${M.badCars.length} คัน`);M.badCars.slice(0,30).forEach(([c,s],i)=>o.push(`${i+1}. ${c.pl} · ${dcName(c.dc)} · ${badWhat(s)}`));if(M.badCars.length>30)o.push(`… และอีก ${M.badCars.length-30} คัน (ดูใน Excel)`)}
  return o.join('\n')}
 const loadJS=src=>new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>rej(new Error('โหลดตัวช่วยไม่ได้ ตรวจสอบสัญญาณ'));document.head.appendChild(s)});
@@ -535,7 +543,7 @@ function shareSheet(){const z=S.sumZone||'all';
  const ck=(k,l,sub)=>`<label class="pkrow"><input type="checkbox" data-sh="${k}"${SH[k]?' checked':''}><span>${l}${sub?`<br><small class="say">${sub}</small>`:''}</span></label>`;
  const sh=sheet(`<h2>แชร์ / ส่งออก</h2><p class="say">${mLabel(S.month)} · ${esc(z==='all'?'ทุกภาค':z)} (เปลี่ยนเดือน/ภาคได้ที่หน้าสรุป)</p>
   <p class="eyebrow" style="margin:10px 0 4px">1. เลือกหัวข้อ</p>
-  <div class="pklist">${ck('kpi','KPI หลัก 8 ตัว','รถทั้งหมด · ตรวจครบ · ปกติ · ไม่ปกติ · กล้อง · ยาง · รอบคัน · ภายในตู้')}${ck('zone','ผลรายภาค')}${ck('dc10','DC ที่พบรถไม่ปกติมากที่สุด 10 อันดับ')}${ck('grp','แยกชนิดรถ AB / CC')}
+  <div class="pklist">${ck('kpi','KPI หลัก 8 ตัว','รถทั้งหมด · ตรวจครบ · ปกติ · ไม่ปกติ · กล้อง · ยาง · รอบคัน · ภายในตู้')}${ck('zone','ผลรายภาค')}${ck('dc10','DC ที่พบรถไม่ปกติมากที่สุด 10 อันดับ')}${ck('grp','แยกชนิดรถ AB / CC')}${ck('nd','DC ที่ยังสำรวจไม่ครบ + ทะเบียน','รายชื่อ DC ที่ยังมีรถค้าง พร้อมทะเบียนรถที่ยังไม่สำรวจ')}
   ${ck('bw_done','ดีสุด / แย่สุด · % ตรวจครบ','DC 5 + ภาค 3 ทั้งสองฝั่ง')}${ck('bw_bad','ดีสุด / แย่สุด · % ไม่ปกติ','ต่ำ = ดี')}${ck('cars','รายการรถ','Excel: ผลตรวจทุกคัน · แบบอื่น: เฉพาะคันที่ไม่ปกติ')}</div>
   <p class="eyebrow" style="margin:12px 0 4px">2. ส่งออก</p>
   <div class="xgrid"><button type="button" class="btn alt" data-ex="xlsx">Excel</button><button type="button" class="btn alt" data-ex="pptx">PowerPoint</button><button type="button" class="btn alt" data-ex="png">รูป PNG ยาว</button><button type="button" class="btn alt" data-ex="txt">ข้อความ (LINE)</button></div>
@@ -553,7 +561,9 @@ async function runExp(kind,btn){if(kind!=='ig'&&kind!=='txt'&&!Object.values(SH)
 async function expXlsx(M,tag){if(!window.XLSX)await loadJS('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
  const wb=XLSX.utils.book_new(),add=(name,aoa)=>{const ws=XLSX.utils.aoa_to_sheet(aoa);ws['!cols']=aoa[0].map((h,i)=>({wch:Math.max(10,...aoa.slice(0,60).map(r=>String(r[i]??'').length+2))}));XLSX.utils.book_append_sheet(wb,ws,name.slice(0,31))};
  add('ขอบเขต',[['หัวข้อ','ค่า'],['เดือน',M.ml],['ภาค',M.zl],['สร้างเมื่อ',dtLabel(new Date().toISOString())]]);
- shTables(M).forEach(t=>{if(t.k==='cars'){const[h,rows,none]=carRows(M.cars);add('ผลตรวจรายคัน',[h,...rows]);add('ยังไม่ตรวจ',[['ภาค','DC','ทะเบียน','ชนิด','กลุ่ม'],...none]);return}
+ shTables(M).forEach(t=>{if(t.k==='nd'){add('DC ยังสำรวจไม่ครบ',[['ภาค','DC','รถ','ตรวจครบ','ยังไม่ตรวจ','ยังไม่ครบ','ค้างรวม','สถานะ'],...M.nd.map(x=>[x.d.zone,x.d.name,x.cs.length,x.done,x.none.length,x.part.length,x.none.length+x.part.length,x.done?'สำรวจบางส่วน':'ยังไม่เริ่ม'])]);
+   add('ทะเบียนยังไม่สำรวจ',[['ภาค','DC','ทะเบียน','ชนิด','กลุ่ม','สถานะ'],...M.nd.flatMap(x=>[...x.none.map(c=>[c,'ยังไม่ตรวจ']),...x.part.map(c=>[c,'บันทึกแล้วแต่ยังไม่ครบ'])].map(([c,s])=>[x.d.zone,x.d.name,c.pl,TYN[c.ty]||c.ty,GRP[c.g]||c.g,s]))]);return}
+  if(t.k==='cars'){const[h,rows,none]=carRows(M.cars);add('ผลตรวจรายคัน',[h,...rows]);add('ยังไม่ตรวจ',[['ภาค','DC','ทะเบียน','ชนิด','กลุ่ม'],...none]);return}
   add(t.k==='kpi'?'KPI หลัก':t.k==='zone'?'รายภาค':t.k==='dc10'?'DC ไม่ปกติ 10 อันดับ':t.k==='grp'?'แยก AB-CC':t.k==='bw_done'?'ดีสุด-แย่สุด % ตรวจครบ':'ดีสุด-แย่สุด % ไม่ปกติ',[t.head,...(t.full||t.rows)])});
  const out=XLSX.write(wb,{bookType:'xlsx',type:'array'});await saveBlob(new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),`NIMEX-Car-Inspection-${tag}.xlsx`)}
 async function expPptx(M,tag){if(!window.PptxGenJS){toast('กำลังโหลดตัวสร้าง PowerPoint…');await loadJS('https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js')}
@@ -570,19 +580,20 @@ async function expPptx(M,tag){if(!window.PptxGenJS){toast('กำลังโห
  T.filter(t=>t.k!=='kpi').forEach(t=>{const s=slide(t.t);if(!t.rows.length){s.addText(t.empty||'ไม่มีข้อมูล',{x:0.5,y:3,w:12.3,h:1,align:'center',fontFace:FF,fontSize:20,color:'55657F'});return}
   const hd=t.head.map(x=>({text:String(x),options:{bold:true,color:'FFFFFF',fill:{color:'0A2A5E'},align:'center'}}));
   const rows=t.rows.map(r=>r.map((v,i)=>({text:String(v??''),options:{color:cellBad(t,r,i)?'B8334A':'0B1F3F',bold:cellBad(t,r,i)||(t.k==='zone'&&r[0]==='รวมทั้งประเทศ'),align:i===0||/ชื่อ|DC|ภาค|สิ่งที่|ผู้ตรวจ|ทะเบียน/.test(t.head[i])?'left':'center'}})));
-  s.addTable([hd,...rows],{x:0.4,y:1.25,w:12.5,fontFace:FF,fontSize:t.head.length>8?11:12,border:{type:'solid',pt:0.5,color:'DBE3F0'},fill:{color:'FFFFFF'},autoPage:true,autoPageRepeatHeader:true,autoPageLineWeight:0.5,newSlideStartY:1.25});
+  s.addTable([hd,...rows],{x:0.4,y:1.25,w:12.5,...(t.k==='nd'?{colW:[1.6,2.9,1.2,0.9,5.9]}:{}),fontFace:FF,fontSize:t.head.length>8?11:12,border:{type:'solid',pt:0.5,color:'DBE3F0'},fill:{color:'FFFFFF'},autoPage:true,autoPageRepeatHeader:true,autoPageLineWeight:0.5,newSlideStartY:1.25});
   if(t.note)s.addText(t.note,{x:0.4,y:7.0,w:12.5,h:0.35,fontFace:FF,fontSize:11,color:'55657F'})});
  const blob=await p.write({outputType:'blob'});await saveBlob(blob,`NIMEX-Car-Inspection-${tag}.pptx`)}
 async function dataUrl(src){try{const b=await(await fetch(src)).blob();return await new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)})}catch(e){return null}}
 /* red only for problems: abnormal counts above zero, and the "แย่สุด" side of best / worst */
-function cellBad(t,r,i){const h=t.head[i];if(t.k==='kpi')return t.bad(r)&&i>0&&i<4&&+r[i]>0;if(/^bw_/.test(t.k))return r[1]==='แย่สุด'&&(i===1||i===4);if(t.k==='cars')return i===4;
+function cellBad(t,r,i){const h=t.head[i];if(t.k==='kpi')return t.bad(r)&&i>0&&i<4&&+r[i]>0;if(/^bw_/.test(t.k))return r[1]==='แย่สุด'&&(i===1||i===4);if(t.k==='cars')return i===4;if(t.k==='nd')return(i===3&&+r[3]>0)||(i===1&&/ยังไม่เริ่ม/.test(r[1]));
  return['ไม่ปกติ','% ไม่ปกติ','กล้อง','ยาง','รอบคัน','ภายในตู้'].includes(h)&&parseFloat(r[i])>0}
 /* long PNG (1240 px wide) of every ticked topic, canvas + Prompt font */
 async function longPng(M){try{await document.fonts.load('600 30px Prompt');await document.fonts.load('400 20px Prompt')}catch(e){}
  const T=shTables(M),W=1240,PAD=32,RH=46,F=(w,s)=>`${w} ${s}px Prompt, sans-serif`;
  const meas=document.createElement('canvas').getContext('2d');
- const layout=t=>{const rows=t.k==='kpi'?[]:t.rows.slice(0,60),cols=t.head.map((h,i)=>{meas.font=F(500,19);return Math.max(meas.measureText(String(h)).width,...rows.map(r=>meas.measureText(String(r[i]??'')).width))+28});
-  const sum=cols.reduce((a,b)=>a+b,0),avail=W-2*PAD-32;return{rows,cols:cols.map(c=>c*avail/sum),h:t.k==='kpi'?70+2*166+(t.note?40:0)+6:70+RH+Math.max(1,rows.length)*RH+(t.rows.length>60?40:0)+(t.note?36:0)+20}};
+ const CAP=t=>t.k==='nd'?400:60;
+ const layout=t=>{const rows=t.k==='kpi'?[]:t.rows.slice(0,CAP(t)),cols=t.head.map((h,i)=>{meas.font=F(500,19);return Math.max(meas.measureText(String(h)).width,...rows.map(r=>meas.measureText(String(r[i]??'')).width))+28});
+  const sum=cols.reduce((a,b)=>a+b,0),avail=W-2*PAD-32;return{rows,cols:cols.map(c=>c*avail/sum),h:t.k==='kpi'?70+2*166+(t.note?40:0)+6:70+RH+Math.max(1,rows.length)*RH+(t.rows.length>CAP(t)?40:0)+(t.note?36:0)+20}};
  const L=T.map(layout),H=170+L.reduce((a,l)=>a+l.h+24,0)+50;
  const c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d'),rr=(X,Y,w,h,r)=>{x.beginPath();x.roundRect(X,Y,w,h,r)};
  const text=(t,X,Y,font,col,al='left',max)=>{x.font=font;x.fillStyle=col;x.textAlign=al;x.textBaseline='middle';x.fillText(String(t),X,Y,max)};
@@ -598,7 +609,7 @@ async function longPng(M){try{await document.fonts.load('600 30px Prompt');await
   if(!l.rows.length){text(t.empty||'ไม่มีข้อมูล',W/2,y+RH/2,F(400,19),'#55657f','center');y+=RH}
   l.rows.forEach((r,ri)=>{if(ri%2){x.fillStyle='#f5f7fb';x.fillRect(X0,y,W-2*PAD-32,RH)}cx=X0;const strong=t.k==='zone'&&ri===l.rows.length-1||t.k==='grp'&&ri===2;
    r.forEach((v,i)=>{const left=i===0||/ชื่อ|DC|ภาค|สิ่งที่|ผู้ตรวจ|ทะเบียน/.test(t.head[i]);text(v??'',left?cx+12:cx+l.cols[i]/2,y+RH/2,F(cellBad(t,r,i)||strong?600:400,18),cellBad(t,r,i)?'#b8334a':r[1]==='ดีสุด'&&(i===1||i===4)?'#1d57b8':'#0b1f3f',left?'left':'center',l.cols[i]-16);cx+=l.cols[i]});y+=RH});
-  if(t.rows.length>60){text(`… และอีก ${t.rows.length-60} รายการ (ดูใน Excel)`,X0,y+20,F(400,17),'#55657f');y+=40}
+  if(t.rows.length>CAP(t)){text(`… และอีก ${t.rows.length-CAP(t)} รายการ (ดูใน Excel)`,X0,y+20,F(400,17),'#55657f');y+=40}
   if(t.note)text(t.note,X0,y+20,F(400,16),'#55657f');Y+=l.h+24});
  text('NIMEX Car Inspection Monthly · สร้างเมื่อ '+dtLabel(new Date().toISOString()),W/2,H-26,F(400,16),'#7a8aa5','center');
  return await new Promise(res=>c.toBlob(res,'image/png'))}
