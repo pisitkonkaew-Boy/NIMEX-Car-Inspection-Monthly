@@ -9,7 +9,9 @@ const fmt=n=>Number(n).toLocaleString('th-TH');
 const TYN={'040':'040 ปิกอัพ (AB)','042':'042 ควบคุมอุณหภูมิ (CC)'},GRP={A:'รถใช้งาน',S:'รถ Stock'};
 const THM=['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
 const monthNow=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
-const mLabel=m=>{const[y,x]=m.split('-');return THM[+x-1]+' '+(+y+543)};
+/* the survey is done once a year (owner, 23 Dec 2569): every screen and export works on a whole year.
+   Records keep the real month they were saved in (id = YYYY-MM|plate), so Google Sheet, Drive folders and Catalog are unchanged. */
+const yearNow=()=>monthNow().slice(0,4),yBE=m=>String(+m.slice(0,4)+543),yLabel=m=>'ปี '+yBE(m);
 const pad=n=>String(n).padStart(2,'0');
 const dtLabel=s=>{if(!s)return'';const d=new Date(s);if(isNaN(d))return String(s);return d.getDate()+' '+THM[d.getMonth()]+' '+(d.getFullYear()+543)+' '+pad(d.getHours())+':'+pad(d.getMinutes())};
 const IC={
@@ -85,8 +87,8 @@ const IDB=(()=>{let dbp=null;const mem={};const m=s=>mem[s]||(mem[s]=new Map());
 const LS={get:k=>{try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set:(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 
 /* ---------- state ---------- */
-const S={sess:LS.get('insp-sess'),pub:null,cars:[],carBy:{},dcs:{},zones:[],month:monthNow(),recs:{},pend:{},drafts:{},MAP:{},LOCAL:{},nPhotos:0,
- view:'cars',filt:'all',q:'',dcSel:null,form:null,online:navigator.onLine,loadedMonth:null};
+const S={sess:LS.get('insp-sess'),pub:null,cars:[],carBy:{},dcs:{},zones:[],year:yearNow(),recs:{},older:{},pend:{},drafts:{},MAP:{},LOCAL:{},nPhotos:0,
+ view:'cars',filt:'all',q:'',dcSel:null,form:null,online:navigator.onLine,loadedYear:null};
 const isStaff=()=>S.sess&&(S.sess.role==='insp'||S.sess.role==='admin');
 const isAdmin=()=>S.sess&&S.sess.role==='admin';
 const dcName=dc=>S.dcs[dc]?S.dcs[dc].name:'DC '+dc;
@@ -99,10 +101,17 @@ function setPub(p){S.pub=p;S.cfg=(p.cfg&&p.cfg.form)||{};S.cars=p.cars.map(c=>({
  S.dcs={};S.zones=[];p.dcs.forEach(d=>{S.dcs[String(d[0])]={dc:String(d[0]),name:d[1],zone:d[2]};if(!S.zones.includes(d[2]))S.zones.push(d[2])});
  S.cars.forEach(c=>{if(!S.dcs[c.dc]){S.dcs[c.dc]={dc:c.dc,name:'DC '+c.dc,zone:'อื่นๆ'};if(!S.zones.includes('อื่นๆ'))S.zones.push('อื่นๆ')}})}
 const norm=r=>{r.photos=r.photos||{};r.photos.damage=r.photos.damage||[];r.photos.claim=r.photos.claim||[];r.checks=r.checks||{};r.tyres=r.tyres||{};r.issue=r.issue&&typeof r.issue==='object'?r.issue:{v:'',t:''};return r};
-async function loadRecs(month){S.recs={};if(!isStaff())return;
- try{const j=await api({a:'list',month});j.rows.forEach(r=>{S.recs[r.plate]=norm(r)});S.appr=j.appr||{};await IDB.put('cache','recs-'+month,j.rows)}
- catch(e){if(e.code==='denied'){logout('รหัสถูกเปลี่ยน กรุณาเข้าสู่ระบบใหม่');throw e}const c=await IDB.get('cache','recs-'+month);(c||[]).forEach(r=>{S.recs[r.plate]=norm(r)});toast('ออฟไลน์: แสดงข้อมูลล่าสุดที่มีในเครื่อง')}
- S.loadedMonth=month}
+/* a car saved in two months of the same year counts once: complete beats incomplete, then the latest month */
+const inYear=(r,y)=>r.month.slice(0,4)===y,newer=(a,b)=>!b||a.id===b.id||((a.status==='done')!==(b.status==='done')?a.status==='done':a.month>b.month);
+function putRecs(rows,y){S.recs={};S.older={};rows.filter(r=>inYear(r,y)).forEach(r=>{const b=S.recs[r.plate];if(b)S.older[r.plate]=1;if(newer(r,b))S.recs[r.plate]=norm(r)})}
+async function loadRecs(y){S.recs={};S.older={};if(!isStaff())return;
+ try{const j=await api({a:'list'});putRecs(j.rows,y);S.appr=j.appr||{};await IDB.put('cache','recs-'+y,j.rows.filter(r=>inYear(r,y)))}
+ catch(e){if(e.code==='denied'){logout('รหัสถูกเปลี่ยน กรุณาเข้าสู่ระบบใหม่');throw e}putRecs(await IDB.get('cache','recs-'+y)||[],y);toast('ออฟไลน์: แสดงข้อมูลล่าสุดที่มีในเครื่อง')}
+ S.loadedYear=y}
+const latestOf=(o,pl)=>Object.values(o).filter(r=>r.plate===pl&&inYear(r,S.year)).sort((a,b)=>a.month<b.month?1:-1)[0]||null;
+const recOf=pl=>{const p=latestOf(S.pend,pl),r=S.recs[pl]||null;return p&&newer(p,r)?p:r};
+/* an unsaved draft belongs to the car's current record; an old draft of another month never hides a saved result */
+const draftOf=pl=>{const r=recOf(pl);return r?S.drafts[r.id]||null:latestOf(S.drafts,pl)};
 
 /* ---------- photo refs: "d:<driveId>[#pdf]" = uploaded, "l:<key>" = waiting on this phone ---------- */
 const isPdf=r=>/#pdf$/.test(r||'');
@@ -160,7 +169,7 @@ async function sync(){if(syncing||!isStaff()||!API)return;syncing=true;clearTime
    const r=resolveRec(rec,waiting);if(!r)continue;
    const j=await api({a:'save',rec:r});const now=await IDB.get('outbox',id);if(now&&now.updated!==rec.updated)continue;/* edited again while sending: send the newer one next round */
    await IDB.del('outbox',id);delete S.pend[id];const nr=norm(j.rec);
-   if(nr.month===S.month)S.recs[nr.plate]=nr;pubPatch(nr);await IDB.put('cache','recs-'+nr.month,Object.values(S.recs).filter(x=>x.month===nr.month));
+   if(inYear(nr,S.year)){if(newer(nr,S.recs[nr.plate]))S.recs[nr.plate]=nr;await IDB.put('cache','recs-'+S.year,Object.values(S.recs))}pubPatch(nr);
    if((S.view==='detail'||S.view==='cars'||S.view==='sum')&&!$('#ov:not([hidden])'))render(history.state||{v:S.view},true)}
  }catch(e){fail=true;if(e.code==='denied'){logout('รหัสผู้ตรวจถูกเปลี่ยน กรุณาเข้าสู่ระบบใหม่')}}
  finally{syncing=false;await countPending();if(fail||S.nPhotos||Object.keys(S.pend).length)retryT=setTimeout(sync,fail?20000:3000)}}
@@ -180,7 +189,7 @@ $('#ov').addEventListener('click',e=>{if(e.target.id==='ov')closeSheet()});
 async function shareText(t){if(navigator.share){try{await navigator.share({text:t});return}catch(e){if(e.name==='AbortError')return}}
  try{await navigator.clipboard.writeText(t);toast('คัดลอกแล้ว วางใน LINE ได้เลย')}catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();toast('คัดลอกแล้ว')}}
 const kpi=(l,v,d,bar,act)=>`<${act?`button type="button" class="kpi" data-kf="${act}" aria-pressed="${S.filt===act}"`:'div class="kpi"'} style="--bar:${bar||'var(--gold-l)'}"><span class="l">${l}</span><span class="v">${v}</span>${d?`<span class="d">${d}</span>`:''}</${act?'button':'div'}>`;
-function monthOpts(){const ms=new Set([monthNow()]);(S.pub?S.pub.st:[]).forEach(r=>ms.add(r[0]));return[...ms].sort().reverse().map(m=>`<option value="${m}"${m===S.month?' selected':''}>${mLabel(m)}</option>`).join('')}
+function yearOpts(){const ys=new Set([yearNow()]);(S.pub?S.pub.st:[]).forEach(r=>ys.add(r[0].slice(0,4)));return[...ys].sort().reverse().map(y=>`<option value="${y}"${y===S.year?' selected':''}>${yLabel(y)}</option>`).join('')}
 function dcOpts(sel,withAll){return(withAll?`<option value="all"${sel==='all'?' selected':''}>ทุก DC</option>`:'')+S.zones.map(z=>`<optgroup label="${esc(z)}">${Object.values(S.dcs).filter(d=>d.zone===z&&(d.dc===sel||S.cars.some(c=>c.dc===d.dc))).map(d=>`<option value="${d.dc}"${d.dc===sel?' selected':''}>${esc(d.name)} (${S.cars.filter(c=>c.dc===d.dc).length})</option>`).join('')}</optgroup>`).join('')}
 
 /* ---------- navigation ---------- */
@@ -207,7 +216,7 @@ function catsOf(r){const bad=k=>r.checks&&r.checks[k]&&r.checks[k].v==='bad',cs=
  const cam=cs==='broken'||cs==='card',tyre=tyreOld(r.tyres),body=BODY_CK.some(bad)||((r.photos||{}).damage||[]).length>0,box=BOX_CK.some(bad);
  return{cam,tyre,body,box,any:r.result==='issue'||cam||tyre||body||box}}
 const ABCC=t=>t==='040'?'AB':t==='042'?'CC':'';
-function stateOf(pl){const id=S.month+'|'+pl,r=S.pend[id]||S.recs[pl]||null,d=S.drafts[id]||null;
+function stateOf(pl){const r=recOf(pl),d=draftOf(pl),id=r?r.id:'';
  if(!r)return{k:d?'local':'none',d};const c=catsOf(r);return{k:r.status==='done'?'done':'draft',r,d,c,issue:c.any,old:c.tyre,pend:!!S.pend[id],ap:!!(S.appr||{})[id]}}
 function chipsOf(s){const c=[];if(s.k==='none')c.push('<span class="chip">ยังไม่ตรวจ</span>');if(s.k==='local')c.push('<span class="chip warn">ร่างในเครื่อง</span>');
  if(s.k==='draft')c.push('<span class="chip warn">ยังไม่ครบ</span>');if(s.k==='done')c.push('<span class="chip ok">ตรวจครบ</span>');
@@ -216,17 +225,17 @@ function chipsOf(s){const c=[];if(s.k==='none')c.push('<span class="chip">ยั
 const AFILT=[['all','ทั้งหมด'],['none','ยังไม่ตรวจ'],['draft','ยังไม่ครบ'],['done','ตรวจครบ'],['ok','ปกติ'],['bad','ไม่ปกติ'],['cam','ไม่ปกติ: กล้องหน้ารถ'],['tyre','ไม่ปกติ: ยางรถยนต์'],['body','ไม่ปกติ: ภาพรอบคัน'],['box','ไม่ปกติ: ภายในตู้'],['wait','รอส่งรูปขึ้น Catalog'],['appr','รูปขึ้น Catalog แล้ว']];
 function passF(f,s,c){if(f==='all')return true;if(f==='none')return s.k==='none';if(f==='draft')return s.k==='draft'||s.k==='local';if(s.k!=='done')return false;
  if(f==='done')return true;if(f==='ok')return!s.c.any;if(f==='bad')return s.c.any;if(f==='wait')return!s.ap;if(f==='appr')return s.ap;return!!s.c[f]}
-function viewCars(){const dc=S.dcSel||(S.sess&&S.sess.dc)||'all';S.dcSel=dc;const adm=isAdmin();if(!adm)S.month=monthNow();
- $('#ttl').textContent='ตรวจรถ';$('#sub').textContent=(dc==='all'?'ทุก DC':dcName(dc))+' · '+mLabel(S.month);
+function viewCars(){const dc=S.dcSel||(S.sess&&S.sess.dc)||'all';S.dcSel=dc;const adm=isAdmin();if(!adm&&S.year!==yearNow()){S.year=yearNow();loadRecs(S.year).then(()=>{if(S.view==='cars')viewCars()}).catch(()=>{})}
+ $('#ttl').textContent='ตรวจรถ';$('#sub').textContent=(dc==='all'?'ทุก DC':dcName(dc))+' · '+yLabel(S.year);
  const cars=S.cars.filter(c=>dc==='all'||c.dc===dc),st=cars.map(c=>[c,stateOf(c.pl)]);
  const n={all:cars.length,done:st.filter(x=>x[1].k==='done').length,draft:st.filter(x=>x[1].k==='draft'||x[1].k==='local').length,none:st.filter(x=>x[1].k==='none').length,issue:st.filter(x=>x[1].k==='done'&&x[1].issue).length};
  if(!adm&&!['all','none','draft','done'].includes(S.filt))S.filt='all';
  const pass=s=>passF(S.filt,s);
  const q=adm?S.q.trim().replace(/\s/g,''):'';const ord={none:0,local:1,draft:2,done:3};
  const rows=st.filter(([c,s])=>pass(s)&&(!q||c.pl.replace(/\s/g,'').includes(q)||dcName(c.dc).includes(q))).sort((a,b)=>ord[a[1].k]-ord[b[1].k]||(+a[0].dc)-(+b[0].dc)||a[0].pl.localeCompare(b[0].pl,'th'));
- const past=S.month!==monthNow();
- $('#view').innerHTML=`<p class="eyebrow">ตรวจสภาพรถประจำเดือน</p><div class="page-h"><h1>${esc(dc==='all'?'ทุก DC':dcName(dc))}</h1><p class="say">${mLabel(S.month)} · แตะรถที่ต้องการตรวจ${past?' · <b class="badt">ดูข้อมูลเดือนก่อน</b>':''}</p></div>
- ${adm?`<div class="tools"><input type="search" id="q" placeholder="ค้นหาทะเบียน" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search"><select id="dcsel" aria-label="DC">${dcOpts(dc,true)}</select><select id="msel" aria-label="เดือน">${monthOpts()}</select><select id="fsel" aria-label="กรอง">${AFILT.map(([k,t])=>`<option value="${k}"${S.filt===k?' selected':''}>${t} (${st.filter(x=>passF(k,x[1])).length})</option>`).join('')}</select><button type="button" class="btn alt" id="pk">${IC.share}รูปสรุป 16:9</button></div>
+ const past=S.year!==yearNow();
+ $('#view').innerHTML=`<p class="eyebrow">ตรวจสภาพรถประจำปี</p><div class="page-h"><h1>${esc(dc==='all'?'ทุก DC':dcName(dc))}</h1><p class="say">${yLabel(S.year)} · แตะรถที่ต้องการตรวจ${past?' · <b class="badt">ดูข้อมูลปีก่อน</b>':''}</p></div>
+ ${adm?`<div class="tools"><input type="search" id="q" placeholder="ค้นหาทะเบียน" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search"><select id="dcsel" aria-label="DC">${dcOpts(dc,true)}</select><select id="msel" aria-label="ปี">${yearOpts()}</select><select id="fsel" aria-label="กรอง">${AFILT.map(([k,t])=>`<option value="${k}"${S.filt===k?' selected':''}>${t} (${st.filter(x=>passF(k,x[1])).length})</option>`).join('')}</select><button type="button" class="btn alt" id="pk">${IC.share}รูปสรุป 16:9</button></div>
  <div class="seg2 cstat" role="group" aria-label="สถานะรูปใน Catalog">${[['appr','✓ รูปขึ้น Catalog'],['wait','รอส่งรูปขึ้น Catalog'],['none','ยังไม่มีการตรวจรถ']].concat(n.draft?[['draft','ตรวจยังไม่ครบ']]:[]).map(([k,t])=>`<button type="button" data-cf="${k}" aria-pressed="${S.filt===k}">${t}<b>${st.filter(x=>passF(k,x[1])).length}</b></button>`).join('')}</div>`
  :`<div class="seg2" role="group" aria-label="กรองสถานะ">${[['all','ทั้งหมด',n.all],['none','ยังไม่ตรวจ',n.none],['draft','ยังไม่ครบ',n.draft],['done','ตรวจครบ',n.done]].map(([k,t,c])=>`<button type="button" data-f="${k}" aria-pressed="${S.filt===k}">${t}<b>${c}</b></button>`).join('')}</div>`}
  <div class="list">${rows.length?rows.map(([c,s])=>{const ph=s.r&&s.r.photos.front||s.d&&s.d.photos.front;return`<button type="button" class="item" data-car="${esc(c.pl)}"><span class="thumb" ${ph?bg(ph,200):''}>${ph?'':IC.car}</span><span class="meta"><span class="plate">${esc(c.pl)}</span><span class="sub" style="display:block">${esc(TYN[c.ty]||c.ty)} · ${esc(GRP[c.g]||c.g)}${dc==='all'?' · '+esc(dcName(c.dc)):''}</span><span class="chips">${chipsOf(s)}</span>${s.r&&s.r.updated?`<span class="sub">${esc(s.r.inspector||'')} · ${dtLabel(s.r.updated)}</span>`:''}</span><span class="go">${IC.chev}</span></button>`}).join(''):`<div class="empty">ไม่พบรถในรายการนี้</div>`}</div>`;
@@ -236,16 +245,16 @@ function viewCars(){const dc=S.dcSel||(S.sess&&S.sess.dc)||'all';S.dcSel=dc;cons
  const qi=$('#q')||{};qi.oninput=()=>{S.q=qi.value;clearTimeout(qi._t);qi._t=setTimeout(()=>{const p=qi.selectionStart;viewCars();const n2=$('#q');n2.focus();try{n2.setSelectionRange(p,p)}catch(e){}},250)};
  $$('[data-f]').forEach(b=>b.onclick=()=>{S.filt=b.dataset.f;viewCars()});$$('[data-cf]').forEach(b=>b.onclick=()=>{S.filt=S.filt===b.dataset.cf?'all':b.dataset.cf;viewCars()});$$('[data-kf]').forEach(b=>b.onclick=()=>{S.filt=b.dataset.kf;viewCars()});
  if($('#dcsel'))$('#dcsel').onchange=e=>{S.dcSel=e.target.value;viewCars()};
- if($('#msel'))$('#msel').onchange=async e=>{S.month=e.target.value;$('#view').innerHTML='<p class="empty">กำลังโหลด…</p>';try{await loadRecs(S.month)}catch(x){}viewCars()};
- $$('[data-car]').forEach(b=>b.onclick=()=>{const s=stateOf(b.dataset.car);if(s.k==='none'||s.k==='local'){if(!canEdit())return toast('ดูได้อย่างเดียว: ตรวจได้เฉพาะเดือนปัจจุบัน',true);go('form',{plate:b.dataset.car})}else go('detail',{plate:b.dataset.car})})}
-const canEdit=()=>isStaff()&&(S.month===monthNow()||isAdmin());
+ if($('#msel'))$('#msel').onchange=async e=>{S.year=e.target.value;$('#view').innerHTML='<p class="empty">กำลังโหลด…</p>';try{await loadRecs(S.year)}catch(x){}viewCars()};
+ $$('[data-car]').forEach(b=>b.onclick=()=>{const s=stateOf(b.dataset.car);if(s.k==='none'||s.k==='local'){if(!canEdit())return toast('ดูได้อย่างเดียว: ตรวจได้เฉพาะปีปัจจุบัน',true);go('form',{plate:b.dataset.car})}else go('detail',{plate:b.dataset.car})})}
+const canEdit=()=>isStaff()&&(S.year===yearNow()||isAdmin());
 
 /* ---------- form ---------- */
 let draftT=null;
-function blankForm(c){return norm({id:S.month+'|'+c.pl,month:S.month,plate:c.pl,dc:c.dc,type:c.ty,grp:c.g,inspector:S.sess.name||'',mile:'',checks:{},tyres:{},issue:{v:'',t:''},photos:{}})}
-async function openForm(pl){const c=S.carBy[pl];if(!c||!canEdit())return false;const id=S.month+'|'+pl;
- if(S.form&&S.form.id===id)return true;
- const d=S.drafts[id],r=S.pend[id]||S.recs[pl];S.form=norm(JSON.parse(JSON.stringify(d||r||blankForm(c))));
+function blankForm(c){const m=S.year===yearNow()?monthNow():S.year+'-12';return norm({id:m+'|'+c.pl,month:m,plate:c.pl,dc:c.dc,type:c.ty,grp:c.g,inspector:S.sess.name||'',mile:'',checks:{},tyres:{},issue:{v:'',t:''},photos:{}})}
+async function openForm(pl){const c=S.carBy[pl];if(!c||!canEdit())return false;const d=draftOf(pl),r=recOf(pl);
+ if(S.form&&S.form.plate===pl&&inYear(S.form,S.year)&&(!r||S.form.id===r.id))return true;
+ S.form=norm(JSON.parse(JSON.stringify(d||r||blankForm(c))));
  if(!S.form.inspector)S.form.inspector=S.sess.name||'';return true}
 function saveDraft(){clearTimeout(draftT);draftT=setTimeout(()=>{if(!S.form)return;S.drafts[S.form.id]=JSON.parse(JSON.stringify(S.form));IDB.put('drafts',S.form.id,S.drafts[S.form.id])},300)}
 function slotHtml(k,label,ref,multiKey,idx){
@@ -256,7 +265,7 @@ function slotHtml(k,label,ref,multiKey,idx){
 function multiHtml(k){const arr=S.form.photos[k]||[];return arr.map((r,i)=>slotHtml(k,LBL[k]+' '+(i+1),r,k,i)).join('')+`<button type="button" class="slot" data-slot="${k}" data-multi="1">${IC.plus}<span>เพิ่ม${k==='claim'?'รูป / PDF':'รูป'}</span></button>`}
 function secDone(f,key){const m=missing(f);return!m.some(x=>x[0]===key)}
 function viewForm(){const f=S.form,c=S.carBy[f.plate];
- $('#ttl').textContent=f.plate;$('#sub').textContent='ตรวจประจำเดือน '+mLabel(f.month)+' · '+dcName(f.dc);
+ $('#ttl').textContent=f.plate;$('#sub').textContent='ตรวจประจำ'+yLabel(f.month)+' · '+dcName(f.dc);
  let n=1;const H=(key,t,cnt)=>`<h2><span class="n${secDone(f,key)?' done':''}" data-sec="${key}">${n++}</span>${t}${cnt?`<span class="cnt">${cnt}</span>`:''}</h2>`;
  $('#view').innerHTML=`<div class="prog"><div class="bar2"><i id="pbar"></i></div><div class="t"><span id="ptxt"></span><button type="button" id="pmiss" class="lnk" style="border:0;background:none;color:var(--navy2);text-decoration:underline;padding:0;font-size:12.5px"></button></div></div>
  ${(S.cfg||{}).general?`<div class="gnote">${IC.file.replace('<svg','<svg width="18" height="18"')}<span>${esc(S.cfg.general).replace(/\n/g,'<br>')}</span></div>`:''}
@@ -345,12 +354,12 @@ async function commit(){const f=S.form;clearTimeout(draftT);f.status=missing(f).
 
 /* ---------- detail ---------- */
 function viewPic(ref,lbl){const u=isPdf(ref)?null:refUrl(ref,1600),o=openUrl(ref);sheet(`<h2>${esc(lbl||'')}</h2>${u?`<img src="${u}" alt="${esc(lbl||'')}">`:`<p>ไฟล์ PDF</p>`}${driveId(ref)?`<a href="${o}" target="_blank" rel="noopener">เปิดไฟล์ต้นฉบับใน Google Drive ›</a>`:'<span class="say" style="color:#e6d79c">ยังไม่ได้ส่งขึ้นระบบ (รอสัญญาณ)</span>'}`,'pic')}
-function viewDetail(pl){const id=S.month+'|'+pl,r=S.pend[id]||S.recs[pl],c=S.carBy[pl]||{pl,ty:'',g:'',dc:''};
- $('#ttl').textContent=pl;$('#sub').textContent=dcName(c.dc)+' · '+mLabel(S.month);
- if(!r){$('#view').innerHTML='<div class="empty">ยังไม่มีผลตรวจของรถคันนี้ในเดือนนี้</div>';return}
+function viewDetail(pl){const r=recOf(pl),id=r?r.id:'',c=S.carBy[pl]||{pl,ty:'',g:'',dc:''};
+ $('#ttl').textContent=pl;$('#sub').textContent=dcName(c.dc)+' · '+yLabel(S.year);
+ if(!r){$('#view').innerHTML='<div class="empty">ยังไม่มีผลตรวจของรถคันนี้ใน'+yLabel(S.year)+'</div>';return}
  const bad=badList(r),cks=checksFor(r.type),m=missing(r),old=tyreOld(r.tyres);
  const pic=(k,l,ref)=>ref?`<button type="button" ${bg(ref,400)} data-pv="${esc(ref)}" data-lbl="${esc(l)}"${isPdf(ref)?' class="pdfb" style="background:var(--navy2);color:#fff"':''}>${isPdf(ref)?'PDF':''}<span>${esc(l)}</span></button>`:`<button type="button" class="miss" disabled><span>ไม่มีรูป · ${esc(l)}</span></button>`;
- $('#view').innerHTML=`<p class="eyebrow">ผลตรวจประจำเดือน ${mLabel(r.month)}</p><div class="page-h"><h1>${esc(pl)}</h1><div class="chips">${chipsOf(stateOf(pl))}</div></div>
+ $('#view').innerHTML=`<p class="eyebrow">ผลตรวจประจำ${yLabel(r.month)}</p><div class="page-h"><h1>${esc(pl)}</h1><div class="chips">${chipsOf(stateOf(pl))}</div></div>
  <div class="rep-wrap">${repHtml(r)}</div>
  <div class="card"><dl class="dl"><dt>DC</dt><dd>${esc(dcName(r.dc))}</dd><dt>ชนิดรถ</dt><dd>${esc(TYN[r.type]||r.type)} · ${esc(GRP[r.grp]||r.grp)}</dd><dt>ผู้ตรวจ</dt><dd>${esc(r.inspector)}</dd><dt>เลขไมล์</dt><dd>${r.mile?fmt(r.mile)+' กม.':'-'}</dd><dt>กล้องหน้ารถ</dt><dd${['broken','card'].includes(camS(r))?' class="badt"':''}>${esc(CAML[camS(r)]||'-')}</dd><dt>บันทึกล่าสุด</dt><dd>${dtLabel(r.updated)}${r.by&&r.by.split(' @')[0]!==r.inspector?' · '+esc(r.by):''}</dd></dl>
  ${m.length?`<p class="say" style="margin-top:8px"><b class="badt">ยังขาด ${m.length} รายการ:</b> ${m.slice(0,8).map(x=>esc(x[1])).join(', ')}${m.length>8?' …':''}</p>`:''}</div>
@@ -370,8 +379,8 @@ function viewDetail(pl){const id=S.month+'|'+pl,r=S.pend[id]||S.recs[pl],c=S.car
   $('#view').insertBefore(box,$('#view').children[2]);if($('#ap-on'))$('#ap-on').onclick=()=>setAp(true);if($('#ap-off'))$('#ap-off').onclick=()=>setAp(false)}
  $('#d-img').onclick=()=>exportSheet(r);
  $('#d-share').onclick=()=>shareText(carText(r));if($('#d-edit'))$('#d-edit').onclick=()=>{S.form=null;go('form',{plate:pl},true)};
- if($('#d-del'))$('#d-del').onclick=()=>{const sh=sheet(`<h2>ลบผลตรวจ ${esc(pl)}?</h2><p class="say">ข้อมูลเดือน ${mLabel(r.month)} จะถูกลบจาก Google Sheet และรูปจะถูกย้ายไปถังขยะของ Google Drive (กู้คืนได้ภายใน 30 วัน)</p><div class="btns"><button type="button" class="btn alt" data-x2>ยกเลิก</button><button type="button" class="btn" id="dd-ok" style="background:var(--bad)">ลบ</button></div>`);
-  sh.querySelector('[data-x2]').onclick=closeSheet;$('#dd-ok').onclick=async()=>{$('#dd-ok').disabled=true;try{await api({a:'del',id});delete S.recs[pl];delete S.pend[id];await IDB.del('outbox',id);if(S.pub)S.pub.st=S.pub.st.filter(x=>!(x[0]===r.month&&x[1]===pl));closeSheet();toast('ลบแล้ว');go('cars',{},true)}catch(e){toast('ลบไม่สำเร็จ: '+e.message,true);$('#dd-ok').disabled=false}}}}
+ if($('#d-del'))$('#d-del').onclick=()=>{const sh=sheet(`<h2>ลบผลตรวจ ${esc(pl)}?</h2><p class="say">ผลตรวจ${yLabel(r.month)} (บันทึก ${dtLabel(r.updated)}) จะถูกลบจาก Google Sheet และรูปจะถูกย้ายไปถังขยะของ Google Drive (กู้คืนได้ภายใน 30 วัน)${S.older[pl]?'<br><b>รถคันนี้มีผลตรวจอีกครั้งในปีเดียวกัน</b> ลบแล้วระบบจะแสดงผลครั้งนั้นแทน':''}</p><div class="btns"><button type="button" class="btn alt" data-x2>ยกเลิก</button><button type="button" class="btn" id="dd-ok" style="background:var(--bad)">ลบ</button></div>`);
+  sh.querySelector('[data-x2]').onclick=closeSheet;$('#dd-ok').onclick=async()=>{$('#dd-ok').disabled=true;try{await api({a:'del',id});delete S.recs[pl];delete S.pend[id];await IDB.del('outbox',id);if(S.pub)S.pub.st=S.pub.st.filter(x=>!(x[0]===r.month&&x[1]===pl));if(S.older[pl])await loadRecs(S.year);closeSheet();toast('ลบแล้ว');go('cars',{},true)}catch(e){toast('ลบไม่สำเร็จ: '+e.message,true);$('#dd-ok').disabled=false}}}}
 /* ---------- sheet layout (like the paper-form sample) ---------- */
 function repHtml(r){const secs=photoFor(r.type),car=S.carBy[r.plate]||{};
  const ph=(k,l,cap)=>{const ref=r.photos[k];return ref?`<button type="button" class="rph" ${bg(ref,600)} data-rv="${esc(ref)}" data-lbl="${esc(l)}"><span>${esc(cap||l)}</span></button>`:`<div class="rph none"><span>ไม่มีรูป · ${esc(cap||l)}</span></div>`};
@@ -437,11 +446,11 @@ async function renderSheet(r){try{await document.fonts.load('600 40px Prompt');a
 async function saveBlob(blob,name){const file=new File([blob],name,{type:blob.type});
  if(navigator.canShare&&navigator.canShare({files:[file]})&&/Mobi|Android/i.test(navigator.userAgent)){try{await navigator.share({files:[file],title:name});return}catch(e){if(e.name==='AbortError')return}}
  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);toast('บันทึก '+name+' แล้ว')}
-async function exportSheet(r){toast('กำลังสร้างรูปสรุป…');await saveBlob(await renderSheet(r),`NIMEX-Inspection-${r.plate}-${r.month}.png`)}
+async function exportSheet(r){toast('กำลังสร้างรูปสรุป…');await saveBlob(await renderSheet(r),`NIMEX-Inspection-${r.plate}-${yBE(r.month)}.png`)}
 /* admin: tick cars and export many summary images in one ZIP */
 async function exportMany(list){if(!window.JSZip)await new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';s.onload=res;s.onerror=rej;document.head.appendChild(s)});
- const zip=new JSZip();for(let i=0;i<list.length;i++){toast(`กำลังสร้างรูปสรุป ${i+1}/${list.length}…`);zip.file(`NIMEX-Inspection-${list[i].plate}-${list[i].month}.png`,await renderSheet(list[i]))}
- await saveBlob(await zip.generateAsync({type:'blob'}),`NIMEX-Inspection-${S.month}-${list.length}คัน.zip`)}
+ const zip=new JSZip();for(let i=0;i<list.length;i++){toast(`กำลังสร้างรูปสรุป ${i+1}/${list.length}…`);zip.file(`NIMEX-Inspection-${list[i].plate}-${yBE(list[i].month)}.png`,await renderSheet(list[i]))}
+ await saveBlob(await zip.generateAsync({type:'blob'}),`NIMEX-Inspection-${yBE(S.year)}-${list.length}คัน.zip`)}
 function pickSheet(cars){const done=cars.map(c=>[c,stateOf(c.pl)]).filter(([,s])=>s.k==='done');if(!done.length)return toast('ยังไม่มีรถที่ตรวจครบในรายการนี้',true);
  const sh=sheet(`<h2>ส่งออกรูปสรุป 16:9</h2><p class="say">ติ๊กเลือกรถที่ต้องการ ได้ไฟล์ PNG คันละ 1 รูป รวมใน ZIP เดียว</p>
   <div class="btns"><button type="button" class="btn alt" id="pk-all">เลือกทั้งหมด</button><button type="button" class="btn alt" id="pk-none">ไม่เลือกเลย</button></div>
@@ -450,9 +459,9 @@ function pickSheet(cars){const done=cars.map(c=>[c,stateOf(c.pl)]).filter(([,s])
  const boxes=[...sh.querySelectorAll('.pkrow input')],upd=()=>{sh.querySelector('#pk-n').textContent=boxes.filter(b=>b.checked).length};boxes.forEach(b=>b.onchange=upd);
  sh.querySelector('#pk-all').onclick=()=>{boxes.forEach(b=>b.checked=true);upd()};sh.querySelector('#pk-none').onclick=()=>{boxes.forEach(b=>b.checked=false);upd()};
  sh.querySelector('#pk-go').onclick=async()=>{const pl=boxes.filter(b=>b.checked).map(b=>b.value);if(!pl.length)return toast('เลือกรถอย่างน้อย 1 คัน',true);closeSheet();
-  const list=pl.map(p=>S.pend[S.month+'|'+p]||S.recs[p]).filter(Boolean);try{if(list.length===1)await exportSheet(list[0]);else await exportMany(list)}catch(e){toast('ส่งออกไม่สำเร็จ: '+e.message,true)}}}
+  const list=pl.map(p=>recOf(p)).filter(Boolean);try{if(list.length===1)await exportSheet(list[0]);else await exportMany(list)}catch(e){toast('ส่งออกไม่สำเร็จ: '+e.message,true)}}}
 function carText(r){const bad=badList(r),cks=checksFor(r.type),ok=cks.filter(([k])=>r.checks[k]&&r.checks[k].v==='ok').length;
- return[`🚚 ผลตรวจสภาพรถ ${r.plate}`,`📍 ${dcName(r.dc)} · ${TYN[r.type]||r.type}`,`🗓️ ${mLabel(r.month)} · ผู้ตรวจ ${r.inspector}`,r.mile?`🛣️ เลขไมล์ ${fmt(r.mile)} กม.`:'',camS(r)?`📹 กล้องหน้ารถ: ${CAML[camS(r)]}`:'',
+ return[`🚚 ผลตรวจสภาพรถ ${r.plate}`,`📍 ${dcName(r.dc)} · ${TYN[r.type]||r.type}`,`🗓️ ${yLabel(r.month)} · ผู้ตรวจ ${r.inspector}`,r.mile?`🛣️ เลขไมล์ ${fmt(r.mile)} กม.`:'',camS(r)?`📹 กล้องหน้ารถ: ${CAML[camS(r)]}`:'',
   r.result==='issue'?`⚠️ พบความผิดปกติ ${bad.length} รายการ`:'✅ ปกติ ไม่พบปัญหา',...bad.map((k,i)=>`  ${i+1}. ${CKL[k]}${r.checks[k].n?' — '+r.checks[k].n:''}`),
   r.issue.v==='has'&&r.issue.t?`📝 ${r.issue.t}`:'',`✔️ ปกติ ${ok}/${cks.length} รายการ`,
   '🛞 ปียาง '+TY.map(([k,l])=>{const a=tyreAge(r.tyres[k]);return`${l} ${r.tyres[k]||'-'}${a!=null&&a>=MAXY?' ⚠️':''}`}).join(' · '),
@@ -467,26 +476,26 @@ function aggSum(cars){const a={};SUMK.forEach(([k])=>a[k]={AB:0,CC:0,T:0});a.wai
  cars.forEach(c=>{const t=ABCC(c.ty)||'AB',s=stateOf(c.pl),add=k=>{a[k][t]++;a[k].T++};add('all');if(s.k!=='done'){add('none');return}
   add('done');add(s.c.any?'bad':'ok');['cam','tyre','body','box'].forEach(k=>{if(s.c[k])add(k)});if(!s.ap)add('wait')});return a}
 const zoneOf=c=>(S.dcs[c.dc]||{}).zone||'อื่นๆ',zCars=z=>z&&z!=='all'?S.cars.filter(c=>zoneOf(c)===z):S.cars;
-function viewSum(){$('#ttl').textContent='สรุปการตรวจ';$('#sub').textContent=mLabel(S.month)+' · เฉพาะผู้ดูแล';
+function viewSum(){$('#ttl').textContent='สรุปการตรวจ';$('#sub').textContent=yLabel(S.year)+' · เฉพาะผู้ดูแล';
  const Z=S.sumZone||'all',CARS=zCars(Z),A=aggSum(CARS),pct=(a,b)=>b?Math.round(a/b*100)+'%':'0%';
  const card=([k,l,bar],sub)=>`<button type="button" class="kpi kab" data-kf="${k}" style="--bar:${bar}"><span class="l">${l}</span><span class="v">${fmt(A[k].T)}${k==='all'?' <small>คัน</small>':''}</span>${sub?`<span class="d">${sub}</span>`:''}<span class="ab"><i>AB <b>${fmt(A[k].AB)}</b></i><i>CC <b>${fmt(A[k].CC)}</b></i></span></button>`;
  const row=(lbl,cs,attr,cls)=>{const a=aggSum(cs);return`<tr${attr||''}${cls?` class="${cls}"`:''}><td>${lbl}</td><td>${fmt(a.all.T)}</td><td>${fmt(a.done.T)}<span class="pbar"><i style="width:${pct(a.done.T,a.all.T)}"></i></span></td><td>${fmt(a.ok.T)}</td><td${a.bad.T?' class="badt"':''}>${fmt(a.bad.T)}</td><td>${a.none.T?fmt(a.none.T):'-'}</td><td>${a.wait.T?fmt(a.wait.T):'-'}</td></tr>`};
  const body=S.zones.filter(z=>Z==='all'||z===Z).map(z=>{const dcs=Object.values(S.dcs).filter(d=>d.zone===z).map(d=>[d,S.cars.filter(c=>c.dc===d.dc)]).filter(x=>x[1].length);if(!dcs.length)return'';
   return row(esc(z),dcs.flatMap(x=>x[1]),'','zone')+dcs.map(([d,cs])=>row(esc(d.name),cs,` data-dc="${d.dc}"`)).join('')}).join('');
- $('#view').innerHTML=`<p class="eyebrow">ตรวจสภาพรถประจำเดือน · เฉพาะผู้ดูแล</p><div class="page-h"><h1>สรุป${Z==='all'?'ทั่วประเทศ':' '+esc(Z)} · ${mLabel(S.month)}</h1><p class="say">ตรวจครบ ${pct(A.done.T,A.all.T)} · รอส่งรูปขึ้น Catalog ${fmt(A.wait.T)} คัน · แตะการ์ดเพื่อดูรายชื่อรถ</p></div>
- <div class="tools"><select id="msel" aria-label="เดือน">${monthOpts()}</select><select id="zsel" aria-label="ภาค"><option value="all">ทุกภาค</option>${S.zones.map(z=>`<option${z===Z?' selected':''}>${esc(z)}</option>`).join('')}</select><button type="button" class="btn alt" id="s-share">${IC.share}แชร์ / ส่งออก</button><button type="button" class="btn gold" id="s-ig">${IC.chart}อินโฟกราฟิก 16:9</button></div>
+ $('#view').innerHTML=`<p class="eyebrow">ตรวจสภาพรถประจำปี · เฉพาะผู้ดูแล</p><div class="page-h"><h1>สรุป${Z==='all'?'ทั่วประเทศ':' '+esc(Z)} · ${yLabel(S.year)}</h1><p class="say">ตรวจครบ ${pct(A.done.T,A.all.T)} · รอส่งรูปขึ้น Catalog ${fmt(A.wait.T)} คัน · แตะการ์ดเพื่อดูรายชื่อรถ</p></div>
+ <div class="tools"><select id="msel" aria-label="ปี">${yearOpts()}</select><select id="zsel" aria-label="ภาค"><option value="all">ทุกภาค</option>${S.zones.map(z=>`<option${z===Z?' selected':''}>${esc(z)}</option>`).join('')}</select><button type="button" class="btn alt" id="s-share">${IC.share}แชร์ / ส่งออก</button><button type="button" class="btn gold" id="s-ig">${IC.chart}อินโฟกราฟิก 16:9</button></div>
  <div class="kpis k8">${SUMK.slice(0,4).map((k,i)=>card(k,i===1?pct(A.done.T,A.all.T)+' ของรถทั้งหมด':'')).join('')}</div>
  <p class="eyebrow" style="margin:0">ไม่ปกติ แยกตามหมวด</p>
  <div class="kpis k8">${SUMK.slice(4).map(k=>card(k,SUMH[k[0]])).join('')}</div>
- <div class="card"><h2>แยกภาค / DC</h2><p class="note">แตะชื่อ DC เพื่อดูรายการรถ · ข้อมูลชุดเดียวกันนี้อยู่ใน Google Sheet แท็บ Summary และ Detail</p><div class="tw"><table class="t"><thead><tr><th>ภาค / DC</th><th>รถ</th><th>ตรวจครบ</th><th>ปกติ</th><th>ไม่ปกติ</th><th>ยังไม่ตรวจ</th><th>รอส่งรูป</th></tr></thead><tbody>${body}${row('รวม',CARS,'','sum')}</tbody></table></div></div>`;
- $('#msel').onchange=async e=>{S.month=e.target.value;try{await loadRecs(S.month)}catch(x){}viewSum()};
+ <div class="card"><h2>แยกภาค / DC</h2><p class="note">แตะชื่อ DC เพื่อดูรายการรถ · รถที่ตรวจมากกว่า 1 ครั้งในปี นับครั้งเดียวจากผลล่าสุด</p><div class="tw"><table class="t"><thead><tr><th>ภาค / DC</th><th>รถ</th><th>ตรวจครบ</th><th>ปกติ</th><th>ไม่ปกติ</th><th>ยังไม่ตรวจ</th><th>รอส่งรูป</th></tr></thead><tbody>${body}${row('รวม',CARS,'','sum')}</tbody></table></div></div>`;
+ $('#msel').onchange=async e=>{S.year=e.target.value;try{await loadRecs(S.year)}catch(x){}viewSum()};
  $('#zsel').onchange=e=>{S.sumZone=e.target.value;viewSum()};
  $$('[data-kf]').forEach(b=>b.onclick=()=>{S.dcSel='all';S.filt=b.dataset.kf;go('cars')});
  $$('tr[data-dc]').forEach(tr=>tr.onclick=()=>{S.dcSel=tr.dataset.dc;S.filt='all';go('cars')});
  $('#s-share').onclick=shareSheet;$('#s-ig').onclick=()=>runExp('ig')}
 
 /* ---------- share / export (NIMEX skill): tick topics → Excel / PowerPoint / long PNG / text, plus a 16:9 infographic.
-   Everything follows the month and region chosen on the summary page. No grades and no previous-month comparison (per owner). ---------- */
+   Everything follows the year and region chosen on the summary page. No grades and no previous-year comparison (per owner). ---------- */
 const SH={kpi:1,zone:1,dc10:1,grp:1,nd:1,cars:1,bw_done:0,bw_bad:0};
 /* indicators for best / worst: [label, value of an aggSum, higher is better] */
 const IND={done:['% ตรวจครบ',a=>a.all.T?a.done.T/a.all.T:null,true],bad:['% ไม่ปกติ',a=>a.done.T?a.bad.T/a.done.T:null,false]};
@@ -497,10 +506,10 @@ function shModel(){const z=S.sumZone||'all',cars=zCars(z),A=aggSum(cars);
  const rate=a=>a.done.T?a.bad.T/a.done.T:0;
  const dc10=dcs.filter(x=>x[2].bad.T).sort((a,b)=>rate(b[2])-rate(a[2])||b[2].bad.T-a[2].bad.T).slice(0,10);
  const badCars=cars.map(c=>[c,stateOf(c.pl)]).filter(([,s])=>s.k==='done'&&s.c.any);
- /* DCs that still have cars not surveyed this month (no record, or saved but incomplete) with their plates */
+ /* DCs that still have cars not surveyed this year (no record, or saved but incomplete) with their plates */
  const nd=[];S.zones.forEach(zn=>Object.values(S.dcs).filter(d=>d.zone===zn).forEach(d=>{const cs=cars.filter(c=>c.dc===d.dc);if(!cs.length)return;const none=[],part=[];
   cs.forEach(c=>{const k=stateOf(c.pl).k;if(k==='done')return;(k==='draft'?part:none).push(c)});if(none.length||part.length)nd.push({d,cs,none,part,done:cs.length-none.length-part.length})}));
- return{z,zl:z==='all'?'ทุกภาค':z,cars,A,zones,dcs,dc10,badCars,nd,ndCars:nd.reduce((a,x)=>a+x.none.length+x.part.length,0),ml:mLabel(S.month)}}
+ return{z,zl:z==='all'?'ทุกภาค':z,cars,A,zones,dcs,dc10,badCars,nd,ndCars:nd.reduce((a,x)=>a+x.none.length+x.part.length,0),ml:yLabel(S.year)}}
 /* best n + worst n, never overlapping; with too few entries each side gets half of them */
 function bestWorst(list,key,n){const[,f,hi]=IND[key],v=list.map(x=>[x,f(x[x.length-1])]).filter(x=>x[1]!=null).sort((a,b)=>(hi?b[1]-a[1]:a[1]-b[1])||String(a[0][0]).localeCompare(String(b[0][0]),'th'));
  const k=v.length>=2*n?n:Math.floor(v.length/2);return{best:v.slice(0,k),worst:v.slice(v.length-k).reverse(),all:v,k}}
@@ -541,7 +550,7 @@ function shText(M){const A=M.A,L=k=>`${fmt(A[k].T)} คัน (AB ${A[k].AB} · 
 const loadJS=src=>new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>rej(new Error('โหลดตัวช่วยไม่ได้ ตรวจสอบสัญญาณ'));document.head.appendChild(s)});
 function shareSheet(){const z=S.sumZone||'all';
  const ck=(k,l,sub)=>`<label class="pkrow"><input type="checkbox" data-sh="${k}"${SH[k]?' checked':''}><span>${l}${sub?`<br><small class="say">${sub}</small>`:''}</span></label>`;
- const sh=sheet(`<h2>แชร์ / ส่งออก</h2><p class="say">${mLabel(S.month)} · ${esc(z==='all'?'ทุกภาค':z)} (เปลี่ยนเดือน/ภาคได้ที่หน้าสรุป)</p>
+ const sh=sheet(`<h2>แชร์ / ส่งออก</h2><p class="say">${yLabel(S.year)} · ${esc(z==='all'?'ทุกภาค':z)} (เปลี่ยนปี/ภาคได้ที่หน้าสรุป)</p>
   <p class="eyebrow" style="margin:10px 0 4px">1. เลือกหัวข้อ</p>
   <div class="pklist">${ck('kpi','KPI หลัก 8 ตัว','รถทั้งหมด · ตรวจครบ · ปกติ · ไม่ปกติ · กล้อง · ยาง · รอบคัน · ภายในตู้')}${ck('zone','ผลรายภาค')}${ck('dc10','DC ที่พบรถไม่ปกติมากที่สุด 10 อันดับ')}${ck('grp','แยกชนิดรถ AB / CC')}${ck('nd','DC ที่ยังสำรวจไม่ครบ + ทะเบียน','รายชื่อ DC ที่ยังมีรถค้าง พร้อมทะเบียนรถที่ยังไม่สำรวจ')}
   ${ck('bw_done','ดีสุด / แย่สุด · % ตรวจครบ','DC 5 + ภาค 3 ทั้งสองฝั่ง')}${ck('bw_bad','ดีสุด / แย่สุด · % ไม่ปกติ','ต่ำ = ดี')}${ck('cars','รายการรถ','Excel: ผลตรวจทุกคัน · แบบอื่น: เฉพาะคันที่ไม่ปกติ')}</div>
@@ -551,7 +560,7 @@ function shareSheet(){const z=S.sumZone||'all';
  sh.querySelectorAll('[data-sh]').forEach(b=>b.onchange=()=>{SH[b.dataset.sh]=b.checked?1:0});
  sh.querySelectorAll('[data-ex]').forEach(b=>b.onclick=()=>runExp(b.dataset.ex,b))}
 async function runExp(kind,btn){if(kind!=='ig'&&kind!=='txt'&&!Object.values(SH).some(Boolean))return toast('เลือกหัวข้ออย่างน้อย 1 หัวข้อ',true);
- if(btn)btn.disabled=true;try{if(S.loadedMonth!==S.month){try{await loadRecs(S.month)}catch(e){}}const M=shModel(),tag=`${S.month}${M.z==='all'?'':'-'+M.z}`;
+ if(btn)btn.disabled=true;try{if(S.loadedYear!==S.year){try{await loadRecs(S.year)}catch(e){}}const M=shModel(),tag=`${yBE(S.year)}${M.z==='all'?'':'-'+M.z}`;
   if(kind==='txt')await shareText(shText(M));
   else if(kind==='xlsx')await expXlsx(M,tag);
   else if(kind==='pptx')await expPptx(M,tag);
@@ -560,7 +569,7 @@ async function runExp(kind,btn){if(kind!=='ig'&&kind!=='txt'&&!Object.values(SH)
  catch(e){console.error(e);toast('ส่งออกไม่สำเร็จ: '+e.message,true)}finally{if(btn)btn.disabled=false}}
 async function expXlsx(M,tag){if(!window.XLSX)await loadJS('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
  const wb=XLSX.utils.book_new(),add=(name,aoa)=>{const ws=XLSX.utils.aoa_to_sheet(aoa);ws['!cols']=aoa[0].map((h,i)=>({wch:Math.max(10,...aoa.slice(0,60).map(r=>String(r[i]??'').length+2))}));XLSX.utils.book_append_sheet(wb,ws,name.slice(0,31))};
- add('ขอบเขต',[['หัวข้อ','ค่า'],['เดือน',M.ml],['ภาค',M.zl],['สร้างเมื่อ',dtLabel(new Date().toISOString())]]);
+ add('ขอบเขต',[['หัวข้อ','ค่า'],['ปี',M.ml],['ภาค',M.zl],['สร้างเมื่อ',dtLabel(new Date().toISOString())]]);
  shTables(M).forEach(t=>{if(t.k==='nd'){add('DC ยังสำรวจไม่ครบ',[['ภาค','DC','รถ','ตรวจครบ','ยังไม่ตรวจ','ยังไม่ครบ','ค้างรวม','สถานะ'],...M.nd.map(x=>[x.d.zone,x.d.name,x.cs.length,x.done,x.none.length,x.part.length,x.none.length+x.part.length,x.done?'สำรวจบางส่วน':'ยังไม่เริ่ม'])]);
    add('ทะเบียนยังไม่สำรวจ',[['ภาค','DC','ทะเบียน','ชนิด','กลุ่ม','สถานะ'],...M.nd.flatMap(x=>[...x.none.map(c=>[c,'ยังไม่ตรวจ']),...x.part.map(c=>[c,'บันทึกแล้วแต่ยังไม่ครบ'])].map(([c,s])=>[x.d.zone,x.d.name,c.pl,TYN[c.ty]||c.ty,GRP[c.g]||c.g,s]))]);return}
   if(t.k==='cars'){const[h,rows,none]=carRows(M.cars);add('ผลตรวจรายคัน',[h,...rows]);add('ยังไม่ตรวจ',[['ภาค','DC','ทะเบียน','ชนิด','กลุ่ม'],...none]);return}
@@ -570,7 +579,7 @@ async function expPptx(M,tag){if(!window.PptxGenJS){toast('กำลังโห
  const p=new PptxGenJS();p.layout='LAYOUT_WIDE';const FF='Prompt',logo=await dataUrl('logo.png');
  const slide=(t)=>{const s=p.addSlide();s.background={color:'EEF2F9'};s.addShape(p.ShapeType.rect,{x:0,y:0,w:13.33,h:0.95,fill:{color:'0A2A5E'},line:{color:'0A2A5E'}});s.addShape(p.ShapeType.rect,{x:0,y:0.95,w:13.33,h:0.06,fill:{color:'D4AF37'},line:{color:'D4AF37'}});
   s.addShape(p.ShapeType.roundRect,{x:0.25,y:0.12,w:1.5,h:0.72,fill:{color:'FFFFFF'},line:{color:'FFFFFF'},rectRadius:0.1});if(logo)s.addImage({data:logo,x:0.32,y:0.16,w:1.36,h:0.64,sizing:{type:'contain',w:1.36,h:0.64}});
-  s.addText(t,{x:1.95,y:0.1,w:11,h:0.5,fontFace:FF,fontSize:24,bold:true,color:'FFFFFF'});s.addText(`ตรวจสภาพรถประจำเดือน ${M.ml} · ${M.zl}`,{x:1.95,y:0.55,w:11,h:0.35,fontFace:FF,fontSize:13,color:'E6D79C'});return s};
+  s.addText(t,{x:1.95,y:0.1,w:11,h:0.5,fontFace:FF,fontSize:24,bold:true,color:'FFFFFF'});s.addText(`ตรวจสภาพรถประจำ${M.ml} · ${M.zl}`,{x:1.95,y:0.55,w:11,h:0.35,fontFace:FF,fontSize:13,color:'E6D79C'});return s};
  const T=shTables(M);
  if(SH.kpi){const s=slide('สรุปตรวจสภาพรถ');const A=M.A;SUMK.forEach(([k,l,bar],i)=>{const X=0.4+(i%4)*3.15,Y=1.35+Math.floor(i/4)*2.75,bad=i>=3;
   s.addShape(p.ShapeType.roundRect,{x:X,y:Y,w:2.95,h:2.45,fill:{color:'FFFFFF'},line:{color:'DBE3F0'},rectRadius:0.12});s.addShape(p.ShapeType.rect,{x:X,y:Y+2.35,w:2.95,h:0.1,fill:{color:bad?'B8334A':bar.slice(1).toUpperCase()},line:{type:'none'}});
@@ -599,7 +608,7 @@ async function longPng(M){try{await document.fonts.load('600 30px Prompt');await
  const text=(t,X,Y,font,col,al='left',max)=>{x.font=font;x.fillStyle=col;x.textAlign=al;x.textBaseline='middle';x.fillText(String(t),X,Y,max)};
  x.fillStyle='#eef2f9';x.fillRect(0,0,W,H);x.fillStyle='#0a2a5e';x.fillRect(0,0,W,140);x.fillStyle='#d4af37';x.fillRect(0,140,W,5);
  const logo=await new Promise(res=>{const i=new Image();i.onload=()=>res(i);i.onerror=()=>res(null);i.src='logo.png'});x.fillStyle='#fff';rr(PAD,22,190,96,14);x.fill();if(logo){const s=Math.min(170/logo.width,80/logo.height);x.drawImage(logo,PAD+(190-logo.width*s)/2,22+(96-logo.height*s)/2,logo.width*s,logo.height*s)}
- text('สรุปตรวจสภาพรถประจำเดือน',PAD+214,58,F(600,36),'#fff');text(`${M.ml} · ${M.zl}`,PAD+214,104,F(500,24),'#e6d79c');
+ text('สรุปตรวจสภาพรถประจำปี',PAD+214,58,F(600,36),'#fff');text(`${M.ml} · ${M.zl}`,PAD+214,104,F(500,24),'#e6d79c');
  let Y=170;T.forEach((t,ti)=>{const l=L[ti];x.fillStyle='#fff';rr(PAD,Y,W-2*PAD,l.h,18);x.fill();x.strokeStyle='#dbe3f0';x.lineWidth=2;x.stroke();x.fillStyle='#d4af37';x.fillRect(PAD+(W-2*PAD)*0.3,Y,(W-2*PAD)*0.4,3);
   text(t.t,PAD+20,Y+38,F(600,26),'#0b1f3f');let y=Y+70;const X0=PAD+16;
   if(t.k==='kpi'){const A=M.A,cw=(W-2*PAD-32-3*12)/4;SUMK.forEach(([k,l,bar],i)=>{const X=X0+(i%4)*(cw+12),yy=y+Math.floor(i/4)*166,bad=i>=3;x.fillStyle='#123f8c';rr(X,yy,cw,150,14);x.fill();x.fillStyle=bad?'#b8334a':bar;x.fillRect(X,yy+142,cw,8);
@@ -619,7 +628,7 @@ async function infographic(M){const W=1920,H=1080,A=M.A,e=s=>String(s).replace(/
  const NAVY='#0a2a5e',GOLD='#d4af37',INK='#0b1f3f',MUT='#55657f',BAD='#b8334a',BLUE='#1d57b8',AB='#b8860b',GREY='#c9d3e3';
  let s=`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><style>${fcss} text{font-family:Prompt,sans-serif}</style><rect width="${W}" height="${H}" fill="#eef2f9"/>`;
  s+=`<rect width="${W}" height="120" fill="${NAVY}"/><rect y="120" width="${W}" height="6" fill="${GOLD}"/><rect x="28" y="16" width="200" height="88" rx="14" fill="#fff"/>${logo?`<image href="${logo}" x="38" y="22" width="180" height="76" preserveAspectRatio="xMidYMid meet"/>`:''}`;
- s+=`<text x="256" y="64" font-size="42" font-weight="600" fill="#fff">สรุปตรวจสภาพรถประจำเดือน</text><text x="258" y="102" font-size="22" fill="#e6d79c">${e(M.ml)} · ${e(M.zl)} · ข้อมูล ณ ${e(dtLabel(new Date().toISOString()))}</text>`;
+ s+=`<text x="256" y="64" font-size="42" font-weight="600" fill="#fff">สรุปตรวจสภาพรถประจำปี</text><text x="258" y="102" font-size="22" fill="#e6d79c">${e(M.ml)} · ${e(M.zl)} · ข้อมูล ณ ${e(dtLabel(new Date().toISOString()))}</text>`;
  s+=`<text x="${W-40}" y="72" font-size="26" font-weight="600" fill="#fff" text-anchor="end">ตรวจครบ ${pctS(A.done.T,A.all.T)}</text>`;
  /* KPI cards: 8 in one row */
  const cw=(W-80-7*14)/8;SUMK.forEach(([k,l,bar],i)=>{const X=40+i*(cw+14),bad=i>=3,sub=k==='all'?`AB ${A[k].AB} · CC ${A[k].CC}`:(k==='done'?pctS(A.done.T,A.all.T)+' ของทั้งหมด':pctS(A[k].T,A.done.T)+' ของที่ตรวจครบ');
@@ -663,9 +672,9 @@ async function infographic(M){const W=1920,H=1080,A=M.A,e=s=>String(s).replace(/
  const url=URL.createObjectURL(new Blob([s],{type:'image/svg+xml;charset=utf-8'}));try{const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=()=>rej(new Error('สร้างภาพไม่สำเร็จ'));i.src=url});
   const c=document.createElement('canvas');c.width=W*2;c.height=H*2;const x=c.getContext('2d');x.scale(2,2);x.drawImage(img,0,0);return await new Promise(res=>c.toBlob(res,'image/png'))}finally{URL.revokeObjectURL(url)}}
 function carRows(cars){
- const recs=cars.map(c=>[c,S.pend[S.month+'|'+c.pl]||S.recs[c.pl]]);const link=r=>{const id=driveId(r);return id?`https://drive.google.com/file/d/${id}/view`:''};
- const head=['เดือน','ภาค','DC','ทะเบียน','ชนิด','กลุ่ม','ผู้ตรวจ','เลขไมล์','สถานะ','ผล','รายการผิดปกติ','รายละเอียดความผิดปกติ',...TY.map(t=>'ปียาง '+t[1]),'ยางเก่า',...CHECKS.map(c=>c[1]),'กล้องหน้ารถ','บันทึกล่าสุด',...PHOTO.flatMap(p=>p.s.map(s=>'รูป '+s[1])),'รูปจุดผิดปกติ','ใบเคลม'];
- const rows=recs.filter(x=>x[1]).map(([c,r])=>[mLabel(r.month),(S.dcs[c.dc]||{}).zone||'',dcName(c.dc),c.pl,TYN[c.ty]||c.ty,GRP[c.g]||c.g,r.inspector,r.mile?+r.mile:'',r.status==='done'?'ครบ':'ยังไม่ครบ',r.result==='issue'?'ผิดปกติ':'ปกติ',
+ const recs=cars.map(c=>[c,recOf(c.pl)]);const link=r=>{const id=driveId(r);return id?`https://drive.google.com/file/d/${id}/view`:''};
+ const head=['ปี','ภาค','DC','ทะเบียน','ชนิด','กลุ่ม','ผู้ตรวจ','เลขไมล์','สถานะ','ผล','รายการผิดปกติ','รายละเอียดความผิดปกติ',...TY.map(t=>'ปียาง '+t[1]),'ยางเก่า',...CHECKS.map(c=>c[1]),'กล้องหน้ารถ','บันทึกล่าสุด',...PHOTO.flatMap(p=>p.s.map(s=>'รูป '+s[1])),'รูปจุดผิดปกติ','ใบเคลม'];
+ const rows=recs.filter(x=>x[1]).map(([c,r])=>[yLabel(r.month),(S.dcs[c.dc]||{}).zone||'',dcName(c.dc),c.pl,TYN[c.ty]||c.ty,GRP[c.g]||c.g,r.inspector,r.mile?+r.mile:'',r.status==='done'?'ครบ':'ยังไม่ครบ',r.result==='issue'?'ผิดปกติ':'ปกติ',
   badList(r).map(k=>CKL[k]+(r.checks[k].n?' ('+r.checks[k].n+')':'')).join(', '),r.issue.v==='has'?r.issue.t:'',...TY.map(([k])=>r.tyres[k]||''),tyreOld(r.tyres)?'ใช่':'',
   ...CHECKS.map(([k])=>!r.checks[k]||!r.checks[k].v?'':r.checks[k].v==='ok'?'ปกติ':'ผิดปกติ'+(r.checks[k].n?': '+r.checks[k].n:'')),CAML[camS(r)]||'',dtLabel(r.updated),...PHOTO.flatMap(p=>p.s.map(([k])=>link(r.photos[k]))),r.photos.damage.map(link).join(' '),r.photos.claim.map(link).join(' ')]);
  const none=recs.filter(x=>!x[1]).map(([c])=>[(S.dcs[c.dc]||{}).zone||'',dcName(c.dc),c.pl,TYN[c.ty]||c.ty,GRP[c.g]||c.g]);
@@ -677,7 +686,7 @@ function viewSet(){$('#ttl').textContent='ตั้งค่าฟอร์ม�
  const row=(k,l,d,hint)=>`<div class="srow"><div class="snm">${esc(l)}${hint?`<small>${esc(hint)}</small>`:''}</div><div class="seg2 sreq" data-k="${k}"><button type="button" data-v="1" aria-pressed="${rq0(c,k,d)}">บังคับ</button><button type="button" data-v="0" aria-pressed="${!rq0(c,k,d)}">ไม่บังคับ</button></div><input class="snote" data-n="${k}" placeholder="หมายเหตุถึงผู้ตรวจ (ถ้ามี)" value="${esc(c.note[k]||'')}" aria-label="หมายเหตุ ${esc(l)}"></div>`;
  const secNote=k=>`<input class="snote sec" data-n="${k}" placeholder="หมายเหตุของหมวดนี้ (แสดงบนสุดของหมวด)" value="${esc(c.note[k]||'')}" aria-label="หมายเหตุหมวด">`;
  $('#view').innerHTML=`<p class="eyebrow">เฉพาะผู้ดูแล</p><div class="page-h"><h1>บังคับหรือไม่บังคับ และหมายเหตุ</h1><p class="say">รายการที่ "บังคับ" ต้องมีครบก่อนกดส่ง หมายเหตุจะแสดงให้ผู้ตรวจเห็นใต้รายการนั้น</p></div>
- <div class="card"><h2>ประกาศถึงผู้ตรวจทุกคน</h2><div class="field"><textarea id="s-gen" placeholder="แสดงบนสุดของฟอร์มตรวจ เช่น เดือนนี้เน้นถ่ายม่านความเย็นให้เห็นรางด้านบน">${esc(c.general||'')}</textarea></div></div>
+ <div class="card"><h2>ประกาศถึงผู้ตรวจทุกคน</h2><div class="field"><textarea id="s-gen" placeholder="แสดงบนสุดของฟอร์มตรวจ เช่น ปีนี้เน้นถ่ายม่านความเย็นให้เห็นรางด้านบน">${esc(c.general||'')}</textarea></div></div>
  <div class="card"><h2>ข้อมูลรถ</h2>${row('mile','เลขไมล์',0)}</div>
  ${PHOTO.map(s=>`<div class="card"><h2>${esc(s.t)}${s.only?' <small>(เฉพาะรถ 042)</small>':''}</h2>${secNote('sec:'+s.k)}${s.s.map(([k,l])=>row(k,'รูป'+l,1)).join('')}${s.k==='dot'?row('tyres','ใส่เลขปียาง 4 เส้น',1):''}</div>`).join('')}
  <div class="card"><h2>รายการตรวจ ปกติ / ผิดปกติ</h2>${secNote('sec:check')}${CHECKS.map(([k,l,h])=>row('ck:'+k,l,1,h)).join('')}</div>
@@ -719,7 +728,7 @@ function showLogin(err){const admin=location.hash==='#admin';
    try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(x){}if(admin)history.replaceState(null,'',location.pathname);startApp()}
   catch(x){$('#lg-go').disabled=false;$('#lg-msg').innerHTML=x.code==='denied'?'<span class="badt">รหัสไม่ถูกต้อง</span>':'<span class="badt">เชื่อมต่อไม่ได้ ตรวจสอบสัญญาณแล้วลองอีกครั้ง</span>'}}}
 async function startApp(){S.dcSel=S.sess&&S.sess.dc||null;S.filt='all';
- if(isStaff()){bootMsg('<p>กำลังโหลดผลตรวจ…</p>');try{await loadRecs(S.month)}catch(e){return}}
+ if(isStaff()){bootMsg('<p>กำลังโหลดผลตรวจ…</p>');try{await loadRecs(S.year)}catch(e){return}}
  $('#boot').hidden=true;$('#app').hidden=false;history.replaceState({v:home()},'');render({v:home()});countPending();sync()}
 async function boot(){
  const cv=$('#cover');if(cv){const close=()=>cv.remove();cv.querySelector('button').onclick=close;cv.querySelector('.fg').onclick=close;cv.querySelector('button').focus()}
